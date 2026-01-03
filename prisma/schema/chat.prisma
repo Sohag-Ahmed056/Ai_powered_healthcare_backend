@@ -1,0 +1,106 @@
+// Chat Conversation Model
+model Conversation {
+  id        String  @id @default(uuid())
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id])
+  doctorId  String
+  doctor    Doctor  @relation(fields: [doctorId], references: [id])
+
+  lastMessage   String?   @db.Text
+  lastMessageAt DateTime?
+
+  // Unread counts per user
+  patientUnread Int @default(0)
+  doctorUnread  Int @default(0)
+
+  isArchived Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  messages Message[]
+
+  @@unique([patientId, doctorId])
+  @@index([patientId])
+  @@index([doctorId])
+  @@index([lastMessageAt])
+  @@map("conversations")
+}
+
+// Message Model
+model Message {
+  id             String       @id @default(uuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  senderId   String
+  senderRole UserRole // DOCTOR or PATIENT
+
+  content   String  @db.Text // Encrypted content
+  contentIV String? // Initialization Vector for AES encryption
+
+  // Message metadata
+  isEdited  Boolean   @default(false)
+  editedAt  DateTime?
+  isDeleted Boolean   @default(false)
+  deletedAt DateTime?
+  deletedBy String? // USER_ID who deleted
+
+  // Read receipts
+  deliveredAt DateTime?
+  readAt      DateTime?
+
+  // Reply/Threading (optional)
+  replyToId String?
+  replyTo   Message?  @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies   Message[] @relation("MessageReplies")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  attachments MessageAttachment[]
+
+  @@index([conversationId, createdAt])
+  @@index([senderId])
+  @@index([createdAt])
+  @@map("messages")
+}
+
+// Message Attachments Model
+model MessageAttachment {
+  id        String  @id @default(uuid())
+  messageId String
+  message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  fileUrl  String
+  fileType String // image/jpeg, image/png, application/pdf
+  fileName String
+  fileSize Int // in bytes
+
+  // Virus scan status
+  scanStatus ScanStatus @default(PENDING)
+  scannedAt  DateTime?
+
+  uploadedAt DateTime @default(now())
+
+  @@index([messageId])
+  @@map("message_attachments")
+}
+
+// Typing Indicator (in-memory, not persisted)
+model TypingIndicator {
+  id             String   @id @default(uuid())
+  conversationId String
+  userId         String
+  userRole       UserRole
+  startedAt      DateTime @default(now())
+
+  @@unique([conversationId, userId])
+  @@map("typing_indicators")
+}
+
+enum ScanStatus {
+  PENDING
+  CLEAN
+  INFECTED
+  FAILED
+}

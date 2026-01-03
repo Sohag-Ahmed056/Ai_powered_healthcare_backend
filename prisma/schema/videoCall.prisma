@@ -1,0 +1,30 @@
+model VideoCall {
+  id            String      @id @default(uuid())
+  appointmentId String      @unique
+  appointment   Appointment @relation(fields: [appointmentId], references: [id])
+
+  roomName String          @unique
+  roomUrl  String
+  status   VideoCallStatus @default(CREATED)
+
+  startedAt DateTime  @default(now())
+  endedAt   DateTime?
+  duration  Int? // Duration in seconds
+
+  recordingUrl String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([appointmentId])
+  @@index([status])
+  @@map("video_calls")
+}
+
+enum VideoCallStatus {
+  CREATED
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+  CANCELLED
+}
