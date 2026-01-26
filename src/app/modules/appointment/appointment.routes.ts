@@ -56,5 +56,17 @@ router.patch(
 
 router.post('/pay-later', auth(UserRole.PATIENT), AppointmentController.createAppointmentWithPayLater);
 
+router.get(
+    '/referral-options/:id',
+    // auth(UserRole.DOCTOR, UserRole.ADMIN),
+    AppointmentController.getReferralOptions
+);
+
+// Route to update the existing appointment with new doctor/schedule
+router.patch(
+    '/refer/:id',
+    // auth(UserRole.DOCTOR, UserRole.ADMIN),
+    AppointmentController.referAppointment
+);
 
 export const AppointmentRoutes = router;

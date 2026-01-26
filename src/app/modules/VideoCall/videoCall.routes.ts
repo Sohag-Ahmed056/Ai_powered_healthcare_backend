@@ -17,10 +17,6 @@ router.patch(
   VideoCallController.endCall
 );
 
-router.get(
-  "/:videoCallId/recordings",
-  auth(UserRole.PATIENT, UserRole.DOCTOR),
-  VideoCallController.getRecording
-);
+
 
 export const VideoCallRoutes = router;

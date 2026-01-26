@@ -36,6 +36,12 @@ router.delete(
     auth(UserRole.DOCTOR),
     DoctorScheduleController.deleteFromDB
 );
+// doctorSchedule.routes.ts
+router.get(
+    '/',
+    auth(UserRole.DOCTOR, UserRole.PATIENT, UserRole.ADMIN),
+    DoctorScheduleController.getDoctorSchedules
+);
 
 
 export const DoctorScheduleRoutes = router;

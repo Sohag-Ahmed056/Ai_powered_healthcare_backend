@@ -503,6 +503,94 @@ const initiatePaymentForAppointment = async (appointmentId: string, user: any) =
     return { paymentUrl: session.url };
 };
 
+const getReferralOptions = async (appointmentId: string) => {
+    const appointment = await prisma.appointment.findUniqueOrThrow({
+        where: { id: appointmentId },
+        include: {
+            doctor: {
+                include: {
+                    doctorSpecialties: { include: { specialities: true } }
+                }
+            }
+        }
+    });
+
+    const specialtyIds = appointment.doctor.doctorSpecialties.map(s => s.specialitiesId);
+
+    // Find doctors with the SAME specialty
+    const suggestedDoctors = await prisma.doctor.findMany({
+        where: {
+            doctorSpecialties: {
+                some: { specialitiesId: { in: specialtyIds } }
+            },
+            id: { not: appointment.doctorId },
+            isDeleted: false // Ensure doctor is active
+        },
+        // We include name and profile photo for the Select Dropdown
+        select: {
+            id: true,
+            name: true,
+            profilePhoto: true,
+            appointmentFee: true,
+            designation: true
+        }
+    });
+
+    return {
+        // Return titles for the UI labels
+        specialties: appointment.doctor.doctorSpecialties.map(s => s.specialities.title),
+        originalFee: appointment.doctor.appointmentFee,
+        suggestedDoctors
+    };
+};
+
+const updateAppointmentToRefer = async (
+    appointmentId: string, 
+    payload: { doctorId: string; scheduleId: string }
+) => {
+    // 1. Check if the schedule exists and belongs to the targeted doctor
+    const schedule = await prisma.doctorSchedules.findFirst({
+        where: {
+            scheduleId: payload.scheduleId,
+            doctorId: payload.doctorId,
+            isBooked: false // Important: Ensure it hasn't been taken in the last few seconds
+        }
+    });
+
+    if (!schedule) {
+        throw new ApiError(httpStatus.BAD_REQUEST, "Selected schedule is invalid or already booked.");
+    }
+
+    // 2. Perform the update in a transaction to ensure schedule is marked as booked
+    return await prisma.$transaction(async (tx) => {
+        // Update the appointment
+        const updatedAppointment = await tx.appointment.update({
+            where: { id: appointmentId },
+            data: {
+                doctorId: payload.doctorId,
+                scheduleId: payload.scheduleId,
+                status: AppointmentStatus.SCHEDULED 
+            }
+        });
+
+        // Mark the new schedule as booked
+        await tx.doctorSchedules.update({
+            where: {
+                doctorId_scheduleId: {
+                    doctorId: payload.doctorId,
+                    scheduleId: payload.scheduleId
+                }
+            },
+            data: {
+                isBooked: true,
+                appointmentId: appointmentId
+            }
+        });
+
+        return updatedAppointment;
+    });
+}
+
 export const AppointmentService = {
     createAppointment,
     getMyAppointment,
@@ -510,5 +598,7 @@ export const AppointmentService = {
     getAllFromDB,
     cancelUnpaidAppointments,
     createAppointmentWithPayLater,
-    initiatePaymentForAppointment
+    initiatePaymentForAppointment,
+    getReferralOptions,
+    updateAppointmentToRefer
 };

@@ -92,11 +92,46 @@ const initiatePayment = catchAsync(async (req: Request , res: Response) => {
     })
 });
 
+
+const getReferralOptions = catchAsync(async (req: Request, res: Response) => {
+    const { id } = req.params; // Current appointment ID
+
+    const result = await AppointmentService.getReferralOptions(id);
+
+    sendResponse(res, {
+        statusCode: httpStatus.OK,
+        success: true,
+        message: "Referral options retrieved successfully",
+        data: result
+    });
+});
+
+const referAppointment = catchAsync(async (req: Request, res: Response) => {
+    const { id } = req.params; // Extract appointmentId from URL params
+    const { doctorId, scheduleId } = req.body; // Extract selection from body
+    const user = req.user; // The logged-in doctor performing the refer
+
+    // Pass the ID and the data object to the service
+    const result = await AppointmentService.updateAppointmentToRefer(
+        id, 
+        { doctorId, scheduleId }
+    );
+
+    sendResponse(res, {
+        statusCode: httpStatus.OK,
+        success: true,
+        message: 'Appointment referred and updated successfully',
+        data: result
+    });
+});
+
 export const AppointmentController = {
     createAppointment,
     getMyAppointment,
     getAllFromDB,
     changeAppointmentStatus,
     createAppointmentWithPayLater,
-    initiatePayment
+    initiatePayment,
+    getReferralOptions,
+    referAppointment
 }

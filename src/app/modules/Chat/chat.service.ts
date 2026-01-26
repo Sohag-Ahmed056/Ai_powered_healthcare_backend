@@ -3,436 +3,198 @@ import ApiError from '../../errors/ApiError';
 import httpStatus from 'http-status';
 import { encryptMessage, decryptMessage } from '../../../helpers/encryption';
 import { UserRole } from '@prisma/client';
-import { IAuthUser } from '../../interfaces/common';
 
+/**
+ * Ensures a conversation exists between a doctor and patient.
+ */
 const getOrCreateConversation = async (
   email: string,
   userRole: UserRole,
   targetUserId: string
 ) => {
-  // Determine patient and doctor IDs
-  const isUserPatient = userRole === 'PATIENT';
-  const patientemail = isUserPatient ? email : targetUserId;
-  const doctorId = isUserPatient ? targetUserId : email;
+  let patientId: string;
+  let doctorId: string;
 
+  // 1. Resolve IDs from Emails to ensure we use database UUIDs
+  if (userRole === UserRole.PATIENT) {
+    const patient = await prisma.patient.findUnique({ where: { email } });
+    if (!patient) throw new ApiError(httpStatus.NOT_FOUND, 'Patient not found');
+    patientId = patient.id;
+    doctorId = targetUserId;
+  } else {
+    const doctor = await prisma.doctor.findUnique({ where: { email } });
+    if (!doctor) throw new ApiError(httpStatus.NOT_FOUND, 'Doctor not found');
+    doctorId = doctor.id;
+    patientId = targetUserId;
+  }
 
-  const patient = await prisma.patient.findFirst({
-  where: {
-    email: patientemail
-  },
-  select: { id: true }
-});
-  console.log({ patientemail, doctorId, patient });
-  
-  // Verify they have an appointment together
+  // 2. Security Check: Verify Appointment History
   const hasAppointment = await prisma.appointment.findFirst({
-    where: {
-      patientId: patient?.id,
-      doctorId,
-    
-    }
+    where: { patientId, doctorId }
   });
-  
+
   if (!hasAppointment) {
     throw new ApiError(
       httpStatus.FORBIDDEN,
-      'You can only chat with doctors/patients you have appointments with'
+      'Chat is restricted to users with established appointments.'
     );
   }
-  
-  // Get or create conversation
+
+  // 3. Upsert Conversation using the unique composite key
   let conversation = await prisma.conversation.findUnique({
-    where: {
-      patientId_doctorId: {
-        patientId: patient?.id as string,
-        doctorId
-      }
-    },
+    where: { patientId_doctorId: { patientId, doctorId } },
     include: {
-      patient: {
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          profilePhoto: true
-        }
-      },
-      doctor: {
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          profilePhoto: true,
-          qualification: true,
-          designation: true
-        }
-      }
+      patient: { select: { id: true, name: true, profilePhoto: true } },
+      doctor: { select: { id: true, name: true, profilePhoto: true, qualification: true } }
     }
   });
-  
+
   if (!conversation) {
     conversation = await prisma.conversation.create({
-      data: {
-        patientId: patient?.id as string,
-        doctorId
-      },
+      data: { patientId, doctorId },
       include: {
-        patient: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            profilePhoto: true
-          }
-        },
-        doctor: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            profilePhoto: true,
-            qualification: true,
-            designation: true
-          }
-        }
+        patient: { select: { id: true, name: true, profilePhoto: true } },
+        doctor: { select: { id: true, name: true, profilePhoto: true, qualification: true } }
       }
     });
   }
-  
+
   return conversation;
 };
 
+/**
+ * Fetches all chats for the logged-in user.
+ */
 const getUserConversations = async (email: string, userRole: UserRole) => {
+  let userId: string;
+  const limit = 50; // Fetch only the latest message for preview
 
-   const patient = await prisma.patient.findFirst({
-  where: {
-    email: email
-  },
-  select: { id: true }
-});
-  const whereClause = userRole === 'PATIENT' 
-    ? { patientId: patient?.id  as string } 
-    : { doctoremail: email };
-  
+  if (userRole === UserRole.PATIENT) {
+    const user = await prisma.patient.findUnique({ where: { email }, select: { id: true } });
+    userId = user?.id as string;
+  } else {
+    const user = await prisma.doctor.findUnique({ where: { email }, select: { id: true } });
+    userId = user?.id as string;
+  }
+
   const conversations = await prisma.conversation.findMany({
     where: {
-      ...whereClause,
+      OR: [{ patientId: userId }, { doctorId: userId }],
       isArchived: false
     },
     include: {
-      patient: {
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          profilePhoto: true
-        }
-      },
-      doctor: {
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          profilePhoto: true,
-          qualification: true,
-          designation: true
-        }
-      },
+      patient: { select: { id: true, name: true, profilePhoto: true } },
+      doctor: { select: { id: true, name: true, profilePhoto: true, designation: true } },
       messages: {
-        take: 1,
-        orderBy: {
-          createdAt: 'desc'
-        },
-        select: {
-          content: true,
-          contentIV: true,
-          createdAt: true,
-          senderId: true
-        }
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+        select: { content: true, contentIV: true, createdAt: true }
       }
     },
-    orderBy: {
-      lastMessageAt: 'desc'
-    }
+    orderBy: { lastMessageAt: 'desc' }
   });
-  
-  // Decrypt last messages
-  const conversationsWithDecrypted = conversations.map(conv => {
-    const lastMessage = conv.messages[0];
+
+  return conversations.map(conv => {
+    const lastMsg = conv.messages[0];
     return {
       ...conv,
-      lastMessageDecrypted: lastMessage 
-        ? decryptMessage(lastMessage.content, lastMessage.contentIV!)
-        : null,
-      unreadCount: userRole === 'PATIENT' 
-        ? conv.patientUnread 
-        : conv.doctorUnread
+      lastMessageDecrypted: lastMsg ? decryptMessage(lastMsg.content, lastMsg.contentIV!) : conv.lastMessage,
+      unreadCount: userRole === UserRole.PATIENT ? conv.patientUnread : conv.doctorUnread
     };
   });
-  
-  return conversationsWithDecrypted;
 };
 
-const getConversationMessages = async (
-  conversationId: string,
-  email: string,
-  page: number = 1,
-  limit: number = 50
-) => {
-  // Verify user is part of conversation
-  const conversation = await prisma.conversation.findUnique({
-    where: { id: conversationId }
-  });
-  
-  // if (!conversation) {
-  //   throw new ApiError(httpStatus.NOT_FOUND, 'Conversation not found');
-  // }
-  
-  // if (conversation.patientId !== userId && conversation.doctorId !== userId) {
-  //   throw new ApiError(httpStatus.FORBIDDEN, 'Access denied');
-  // }
-  
-  const skip = (page - 1) * limit;
-  
-  const [messages, total] = await Promise.all([
-    prisma.message.findMany({
-      where: {
-        conversationId,
-        isDeleted: false
-      },
-      include: {
-        attachments: true,
-        replyTo: {
-          select: {
-            id: true,
-            content: true,
-            contentIV: true,
-            senderId: true,
-            senderRole: true
-          }
-        }
-      },
-      orderBy: {
-        createdAt: 'desc'
-      },
-      skip,
-      take: limit
-    }),
-    prisma.message.count({
-      where: {
-        conversationId,
-        isDeleted: false
-      }
-    })
-  ]);
-  
-  // Decrypt messages
-  const decryptedMessages = messages.map(msg => ({
-    ...msg,
-    content: decryptMessage(msg.content, msg.contentIV!),
-    replyTo: msg.replyTo ? {
-      ...msg.replyTo,
-      content: decryptMessage(msg.replyTo.content, msg.replyTo.contentIV!)
-    } : null
-  }));
-  
-  return {
-    data: decryptedMessages.reverse(), // Oldest first for chat display
-    meta: {
-      page,
-      limit,
-      total,
-      totalPages: Math.ceil(total / limit)
-    }
-  };
-};
-
+/**
+ * Message creation logic.
+ */
 const sendMessage = async (
   conversationId: string,
   senderId: string,
   senderRole: UserRole,
-  content: string,
-  attachments?: Express.Multer.File[],
-  replyToId?: string
+  content: string
 ) => {
-  // Verify conversation exists and user is member
-  const conversation = await prisma.conversation.findUnique({
-    where: { id: conversationId }
-  });
-  
-  if (!conversation) {
-    throw new ApiError(httpStatus.NOT_FOUND, 'Conversation not found');
-  }
-  
-  if (conversation.patientId !== senderId && conversation.doctorId !== senderId) {
-    throw new ApiError(httpStatus.FORBIDDEN, 'Access denied');
-  }
-  
-  // Encrypt message content
   const { encrypted, iv } = encryptMessage(content);
-  
-  // Create message with transaction
-  const message = await prisma.$transaction(async (tx) => {
-    const newMessage = await tx.message.create({
+
+  return await prisma.$transaction(async (tx) => {
+    const message = await tx.message.create({
       data: {
         conversationId,
         senderId,
         senderRole,
         content: encrypted,
-        contentIV: iv,
-        replyToId
-      },
-      include: {
-        attachments: true
+        contentIV: iv
       }
     });
-    
-    // Update conversation
-    const updateData: any = {
-      lastMessage: content.substring(0, 100), // Store first 100 chars unencrypted for preview
-      lastMessageAt: new Date()
-    };
-    
-    // Increment unread count for recipient
-    if (senderRole === 'PATIENT') {
-      updateData.doctorUnread = { increment: 1 };
-    } else {
-      updateData.patientUnread = { increment: 1 };
-    }
-    
+
+    const recipientUnreadField = senderRole === UserRole.PATIENT ? 'doctorUnread' : 'patientUnread';
+
     await tx.conversation.update({
       where: { id: conversationId },
-      data: updateData
+      data: {
+        lastMessage: content.substring(0, 50) + (content.length > 50 ? '...' : ''),
+        lastMessageAt: new Date(),
+        [recipientUnreadField]: { increment: 1 }
+      }
     });
-    
-    return newMessage;
+
+    return { ...message, content }; 
   });
-  
-  return message;
 };
 
-const markMessagesAsRead = async (
-  conversationId: string,
-  userId: string,
-  userRole: UserRole
+/**
+ * FIXED: Paginated message fetching.
+ */
+const getConversationMessages = async (
+  conversationId: string, 
+  page: number = 1, 
+  limit: number = 50
 ) => {
-  const conversation = await prisma.conversation.findUnique({
-    where: { id: conversationId }
-  });
-  
-  if (!conversation) {
-    throw new ApiError(httpStatus.NOT_FOUND, 'Conversation not found');
-  }
-  
-  // Verify access
-  if (conversation.patientId !== userId && conversation.doctorId !== userId) {
-    throw new ApiError(httpStatus.FORBIDDEN, 'Access denied');
-  }
-  
-  // Get opposite role (who sent the messages to read)
-  const senderRole = userRole === 'PATIENT' ? 'DOCTOR' : 'PATIENT';
-  
-  await prisma.$transaction([
-    // Mark messages as read
-    prisma.message.updateMany({
-      where: {
-        conversationId,
-        senderRole,
-        readAt: null
-      },
-      data: {
-        readAt: new Date()
-      }
+  const pageNumber = Number(page) || 1;
+  const limitNumber = Number(limit) || 50;
+  const skipValue = (pageNumber - 1) * limitNumber;
+
+  const [messages, total] = await Promise.all([
+    prisma.message.findMany({
+      where: { conversationId, isDeleted: false },
+      include: { attachments: true },
+      orderBy: { createdAt: 'desc' }, // Get newest first for pagination
+      skip: skipValue,
+      take: limitNumber
     }),
-    // Reset unread count
+    prisma.message.count({ where: { conversationId, isDeleted: false } })
+  ]);
+
+  // Decrypt and return in CHRONOLOGICAL order (Oldest -> Newest)
+  const decrypted = messages.map(msg => ({
+    ...msg,
+    content: msg.content && msg.contentIV ? decryptMessage(msg.content, msg.contentIV) : msg.content
+  })).reverse(); // This makes the last item in array the latest message
+
+  return {
+    data: decrypted,
+    meta: { 
+      page: pageNumber, 
+      limit: limitNumber, 
+      total, 
+      totalPages: Math.ceil(total / limitNumber) 
+    }
+  };
+};
+
+const markMessagesAsRead = async (conversationId: string, userRole: UserRole) => {
+  const fieldToReset = userRole === UserRole.PATIENT ? 'patientUnread' : 'doctorUnread';
+  const oppositeRole = userRole === UserRole.PATIENT ? UserRole.DOCTOR : UserRole.PATIENT;
+
+  await prisma.$transaction([
+    prisma.message.updateMany({
+      where: { conversationId, senderRole: oppositeRole, readAt: null },
+      data: { readAt: new Date() }
+    }),
     prisma.conversation.update({
       where: { id: conversationId },
-      data: userRole === 'PATIENT' 
-        ? { patientUnread: 0 }
-        : { doctorUnread: 0 }
+      data: { [fieldToReset]: 0 }
     })
   ]);
-};
-
-const deleteMessage = async (
-  messageId: string,
-  userId: string,
-  deleteForBoth: boolean = false
-) => {
-  const message = await prisma.message.findUnique({
-    where: { id: messageId }
-  });
-  
-  if (!message) {
-    throw new ApiError(httpStatus.NOT_FOUND, 'Message not found');
-  }
-  
-  // Only sender can delete
-  if (message.senderId !== userId) {
-    throw new ApiError(httpStatus.FORBIDDEN, 'Only sender can delete message');
-  }
-  
-  if (deleteForBoth) {
-    // Hard delete or mark as deleted for all
-    await prisma.message.update({
-      where: { id: messageId },
-      data: {
-        isDeleted: true,
-        deletedAt: new Date(),
-        deletedBy: userId,
-        content: '[Message deleted]'
-      }
-    });
-  } else {
-    // Soft delete (just mark, keep encrypted content)
-    await prisma.message.update({
-      where: { id: messageId },
-      data: {
-        isDeleted: true,
-        deletedAt: new Date(),
-        deletedBy: userId
-      }
-    });
-  }
-};
-
-const editMessage = async (
-  messageId: string,
-  userId: string,
-  newContent: string
-) => {
-  const message = await prisma.message.findUnique({
-    where: { id: messageId }
-  });
-  
-  if (!message) {
-    throw new ApiError(httpStatus.NOT_FOUND, 'Message not found');
-  }
-  
-  if (message.senderId !== userId) {
-    throw new ApiError(httpStatus.FORBIDDEN, 'Only sender can edit message');
-  }
-  
-  // Check if within edit window (15 minutes)
-  const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1000);
-  if (message.createdAt < fifteenMinutesAgo) {
-    throw new ApiError(httpStatus.BAD_REQUEST, 'Edit window expired (15 minutes)');
-  }
-  
-  // Encrypt new content
-  const { encrypted, iv } = encryptMessage(newContent);
-  
-  const updatedMessage = await prisma.message.update({
-    where: { id: messageId },
-    data: {
-      content: encrypted,
-      contentIV: iv,
-      isEdited: true,
-      editedAt: new Date()
-    }
-  });
-  
-  return updatedMessage;
 };
 
 export const ChatService = {
@@ -440,7 +202,5 @@ export const ChatService = {
   getUserConversations,
   getConversationMessages,
   sendMessage,
-  markMessagesAsRead,
-  deleteMessage,
-  editMessage
+  markMessagesAsRead
 };

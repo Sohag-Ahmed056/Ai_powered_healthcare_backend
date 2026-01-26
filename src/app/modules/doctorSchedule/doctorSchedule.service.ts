@@ -205,11 +205,34 @@ const getAllFromDB = async (
     };
 };
 
+// doctorSchedule.service.ts
+const getDoctorSchedules = async (doctorId: string) => {
+    return await prisma.doctorSchedules.findMany({
+        where: {
+            doctorId,
+            isBooked: false, // Only available slots
+            schedule: {
+                startDateTime: {
+                    gte: new Date() // Only future slots
+                }
+            }
+        },
+        include: {
+            schedule: true // This contains the actual time/date strings
+        },
+        orderBy: {
+            schedule: {
+                startDateTime: 'asc'
+            }
+        }
+    });
+};
 
 
 export const DoctorScheduleService = {
     insertIntoDB,
     getMySchedule,
     deleteFromDB,
-    getAllFromDB
+    getAllFromDB,
+    getDoctorSchedules
 }
